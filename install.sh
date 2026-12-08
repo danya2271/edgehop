@@ -13,6 +13,8 @@ conf=${XDG_CONFIG_HOME:-$HOME/.config}/edgehop
 
 if [ -n "${EDGEHOP_BINARY:-}" ]; then
     bin=$EDGEHOP_BINARY
+elif [ -x "$src/edgehop" ]; then
+    bin=$src/edgehop
 else
     (cd "$src" && cargo build --release --locked)
     bin=$src/target/release/edgehop

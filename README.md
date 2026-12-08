@@ -34,10 +34,33 @@ It fills the same gap as Synergy, Barrier, Input Leap or Mouse Without Borders (
 
 - Linux with Hyprland (it uses Hyprland's IPC to read the cursor position and screen layout, and to place the cursor). Tested on Hyprland 0.57 (Lua config); older Hyprland versions fall back to the classic `movecursor` dispatcher (untested).
 - Read access to `/dev/input/event*` and write access to `/dev/uinput` for your user (see [Permissions](#permissions)).
-- Rust 1.88+ to build.
+- Rust 1.88+ only when building from source.
 - For remote view: [gpu-screen-recorder](https://git.dec05eba.com/gpu-screen-recorder/about/) on the machine being watched and [mpv](https://mpv.io) on the one watching (or your own commands, see [Remote view](#remote-view)).
 
 ## Install
+
+### Prebuilt Linux x86_64-v1 binary (no Rust needed)
+
+Portable builds are published in [the fork's GitHub Releases](https://github.com/danya2271/edgehop/releases).
+They use static musl linking and target baseline x86-64 CPUs, without requiring AVX or SSE4.
+On the machine where you want to install edgehop:
+
+```sh
+curl -fLO https://github.com/danya2271/edgehop/releases/latest/download/edgehop-linux-x86_64-v1.tar.gz
+curl -fLO https://github.com/danya2271/edgehop/releases/latest/download/edgehop-linux-x86_64-v1.tar.gz.sha256
+sha256sum -c edgehop-linux-x86_64-v1.tar.gz.sha256
+tar -xzf edgehop-linux-x86_64-v1.tar.gz
+cd edgehop-linux-x86_64-v1
+./install.sh
+```
+
+The archive includes the executable, installer, systemd unit and example config.
+The installer uses the bundled executable directly. After installation, the
+archive and extracted directory can be deleted to reclaim space. Hyprland and
+input device permissions are still required; see [Configuration](#configuration)
+and [Permissions](#permissions). Both machines must use the same protocol version.
+
+### Build from source
 
 On every machine:
 

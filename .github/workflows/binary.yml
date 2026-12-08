@@ -1,0 +1,135 @@
+name: Linux x86_64-v1 binary
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/binary.yml
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - install.sh
+      - systemd/**
+      - config.example.toml
+      - README.md
+
+permissions:
+  contents: write
+
+concurrency:
+  group: binary-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: s
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 1
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      RUSTFLAGS: -C target-cpu=x86-64 -C target-feature=+crt-static
+      CFLAGS_x86_64_unknown_linux_musl: -march=x86-64 -mtune=generic
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install build and compatibility tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends musl-tools qemu-user
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add x86_64-unknown-linux-musl
+      - name: Test and build the portable binary
+        run: |
+          cargo test --release --locked
+          cargo build --release --locked
+      - name: Check static linking and baseline CPU support
+        run: |
+          set -euo pipefail
+          binary=target/x86_64-unknown-linux-musl/release/edgehop
+          file "$binary"
+          if readelf --program-headers "$binary" | grep -q INTERP; then
+            echo "The binary requires a dynamic loader" >&2
+            exit 1
+          fi
+          if readelf --dynamic "$binary" | grep -q NEEDED; then
+            echo "The binary requires shared libraries" >&2
+            exit 1
+          fi
+          baseline_cpu=qemu64,-sse3,-ssse3,-sse4.1,-sse4.2,-popcnt,-avx,-avx2,-aes,-pclmulqdq
+          qemu-x86_64 -cpu "$baseline_cpu" "$binary" --version
+          qemu-x86_64 -cpu "$baseline_cpu" "$binary" --help > /dev/null
+          qemu-x86_64 -cpu "$baseline_cpu" "$binary" keygen | python3 -c 'import base64, sys; assert len(base64.b64decode(sys.stdin.read().strip(), validate=True)) == 32'
+          test_binary=$(find target/x86_64-unknown-linux-musl/release/deps -maxdepth 1 -type f -name 'edgehop-*' -executable | head -n 1)
+          test -n "$test_binary"
+          qemu-x86_64 -cpu "$baseline_cpu" "$test_binary" proto::tests
+      - name: Package the binary and installer
+        run: |
+          set -euo pipefail
+          bundle=edgehop-linux-x86_64-v1
+          mkdir -p "dist/$bundle/systemd"
+          install -m 755 target/x86_64-unknown-linux-musl/release/edgehop "dist/$bundle/edgehop"
+          install -m 755 install.sh "dist/$bundle/install.sh"
+          install -m 644 systemd/edgehop.service "dist/$bundle/systemd/edgehop.service"
+          install -m 644 config.example.toml README.md LICENSE "dist/$bundle/"
+          {
+            printf 'Source commit: %s\n' "$GITHUB_SHA"
+            printf 'Target: x86_64-unknown-linux-musl; CPU: x86-64 (v1)\n'
+            rustc --version
+          } > "dist/$bundle/BUILD.txt"
+          tar -C dist -czf "dist/$bundle.tar.gz" "$bundle"
+          (cd dist && sha256sum "$bundle.tar.gz" > "$bundle.tar.gz.sha256")
+          {
+            printf '### Portable x86_64-v1 build\n\n'
+            printf 'Statically linked musl binary; no Rust needed on the laptop.\n\n'
+            du -h "dist/$bundle/edgehop" "dist/$bundle.tar.gz"
+            printf '\nSHA256:\n\n'
+            cat "dist/$bundle.tar.gz.sha256"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Save downloadable workflow artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: edgehop-linux-x86_64-v1
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+      - name: Publish a GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="portable-${GITHUB_RUN_NUMBER}-${GITHUB_SHA:0:7}"
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          Portable Linux x86_64-v1 build of edgehop (commit $GITHUB_SHA).
+
+          The executable is statically linked with musl and targets baseline x86-64 CPUs. Rust, Cargo, AVX and SSE4 are not required on the destination machine.
+
+          Download edgehop-linux-x86_64-v1.tar.gz and its .sha256 file, then run:
+
+          \`\`\`sh
+          sha256sum -c edgehop-linux-x86_64-v1.tar.gz.sha256
+          tar -xzf edgehop-linux-x86_64-v1.tar.gz
+          cd edgehop-linux-x86_64-v1
+          ./install.sh
+          \`\`\`
+
+          Edit ~/.config/edgehop/config.toml to set this machine's name, peers and the shared key, then enable the service with systemctl --user enable --now edgehop. Both machines must use the same protocol version.
+
+          Hyprland and access to /dev/input and /dev/uinput are required. Optional remote view needs its external capture/player tools.
+          EOF
+          gh release create "$tag" dist/*.tar.gz dist/*.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "edgehop Linux x86_64-v1 (build $GITHUB_RUN_NUMBER)" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --latest
