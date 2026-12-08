@@ -48,6 +48,7 @@ jobs:
           rustup target add x86_64-unknown-linux-musl
       - name: Test and build the portable binary
         run: |
+          cargo test --release --locked --no-run --message-format=json > "$RUNNER_TEMP/test-build.json"
           cargo test --release --locked
           cargo build --release --locked
       - name: Check static linking and baseline CPU support
@@ -67,8 +68,7 @@ jobs:
           qemu-x86_64 -cpu "$baseline_cpu" "$binary" --version
           qemu-x86_64 -cpu "$baseline_cpu" "$binary" --help > /dev/null
           qemu-x86_64 -cpu "$baseline_cpu" "$binary" keygen | python3 -c 'import base64, sys; assert len(base64.b64decode(sys.stdin.read().strip(), validate=True)) == 32'
-          test_binary=$(find target/x86_64-unknown-linux-musl/release/deps -maxdepth 1 -type f -name 'edgehop-*' -executable | head -n 1)
-          test -n "$test_binary"
+          test_binary=$(python3 -c 'import json, sys; print(next(item["executable"] for item in map(json.loads, open(sys.argv[1])) if item.get("reason") == "compiler-artifact" and item.get("profile", {}).get("test") and item.get("executable")))' "$RUNNER_TEMP/test-build.json")
           qemu-x86_64 -cpu "$baseline_cpu" "$test_binary" proto::tests
       - name: Package the binary and installer
         run: |
